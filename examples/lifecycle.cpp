@@ -8,10 +8,10 @@
 // demonstrate the control semantics; they are not hardware evidence.
 
 #include <cstdint>
-#include <filesystem>
 #include <iostream>
 #include <string>
 
+#include "example_store.hpp"
 #include "load_shedding/engine.hpp"
 #include "load_shedding/json_io.hpp"
 
@@ -69,10 +69,10 @@ FacilitySnapshot make_facility(std::uint64_t generation, std::uint64_t tick) {
 
 int main(int argc, char** argv) {
   const std::string store =
-      argc > 1 ? argv[1]
-               : (std::filesystem::temp_directory_path() / "load-shedding-example-lifecycle").string();
-  std::error_code error;
-  std::filesystem::remove_all(store, error);
+      example::choose_store(argc > 1 ? argv[1] : nullptr, "load-shedding-example-lifecycle");
+  if (store.empty()) {
+    return 1;
+  }
 
   EngineOptions options;
   options.store_directory = store;
@@ -195,6 +195,6 @@ int main(int argc, char** argv) {
     return 1;
   }
   print("verification", to_json(report.value()));
-  std::filesystem::remove_all(store, error);
+  example::remove_store(store);
   return 0;
 }

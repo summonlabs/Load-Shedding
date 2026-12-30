@@ -304,21 +304,44 @@ Result<std::uint64_t> parse_state_file_name(std::string_view name) {
     return Status::error(StatusCode::InvalidArgument, "not a state file name");
   }
   const std::string_view digits = body.substr(store_format::kStatePrefix.size());
-  if (digits.size() > 20) {
-    return Status::error(StatusCode::OutOfRange, "state file name carries too many digits");
+  if (digits.size() != 20) {
+    return Status::error(StatusCode::InvalidArgument, "state file name does not carry 20 digits");
   }
   std::uint64_t generation = 0;
   for (const char digit : digits) {
     if (digit < '0' || digit > '9') {
       return Status::error(StatusCode::InvalidArgument, "state file name is not numeric");
     }
-    const std::uint64_t previous = generation;
-    generation = generation * 10u + static_cast<std::uint64_t>(digit - '0');
-    if (generation < previous) {
+    const std::uint64_t unit = static_cast<std::uint64_t>(digit - '0');
+    if (generation > (UINT64_MAX - unit) / 10u) {
       return Status::error(StatusCode::Overflow, "state file generation overflows");
     }
+    generation = generation * 10u + unit;
   }
   return generation;
+}
+
+bool is_staging_file_name(std::string_view name) {
+  if (!has_suffix(name, store_format::kStagingSuffix)) {
+    return false;
+  }
+  const std::string_view target = name.substr(0, name.size() - store_format::kStagingSuffix.size());
+  return target == store_format::kCommitMarkerName || target == store_format::kWatermarkName ||
+         parse_state_file_name(target).ok();
+}
+
+Result<CommitRecord> parse_commit_marker(std::string_view content) { return parse_marker(content); }
+
+Result<std::uint64_t> parse_rollback_watermark(std::string_view content) {
+  return parse_watermark(content);
+}
+
+Result<StoreState> decode_generation_file(std::string_view content) {
+  auto payload = unwrap_container(content);
+  if (!payload.ok()) {
+    return payload.status();
+  }
+  return decode_state(payload.value());
 }
 
 std::string DurableStore::state_file_name(std::uint64_t generation) const {
@@ -330,7 +353,8 @@ std::string DurableStore::state_file_path(std::uint64_t generation) const {
   return directory_ + "/" + state_file_name(generation);
 }
 
-Result<DurableStore> DurableStore::open(const std::string& directory, bool create_if_missing) {
+Result<DurableStore> DurableStore::open(const std::string& directory, bool create_if_missing,
+                                        bool retire_residue) {
   const Status path_valid = validate_store_path(directory);
   if (!path_valid.ok()) {
     return path_valid;
@@ -365,12 +389,28 @@ Result<DurableStore> DurableStore::open(const std::string& directory, bool creat
     return entries.status();
   }
 
-  if (!file_exists(marker_path)) {
+  const std::filesystem::path watermark_path = root / std::string(store_format::kWatermarkName);
+  auto marker_present = path_exists(marker_path);
+  if (!marker_present.ok()) {
+    return marker_present.status();
+  }
+  auto watermark_present = path_exists(watermark_path);
+  if (!watermark_present.ok()) {
+    return watermark_present.status();
+  }
+  // Residue that cannot be removed now is no obstacle: the next commit tries again.
+  const auto retire = [&root, retire_residue](const DirectoryEntry& entry) {
+    if (retire_residue) {
+      const Status removed = remove_file(root / entry.name);
+      (void)removed;
+    }
+  };
+  if (!marker_present.value()) {
     // No commit marker: the store has never committed. Any published generation
     // present means a first commit was interrupted, and the protocol refuses to
     // guess whether it was meant to be authoritative.
     for (const DirectoryEntry& entry : entries.value()) {
-      if (entry.regular_file && has_suffix(entry.name, store_format::kStateSuffix)) {
+      if (entry.regular_file && parse_state_file_name(entry.name).ok()) {
         return Status::error(StatusCode::Corrupt,
                              "store '" + directory +
                                  "' has no commit marker but contains published generation '" +
@@ -378,12 +418,17 @@ Result<DurableStore> DurableStore::open(const std::string& directory, bool creat
                                  "'; refusing to adopt a partially published state");
       }
     }
+    if (watermark_present.value()) {
+      // The watermark is written after the first commit: this store has committed and has
+      // lost its state. Founding it again would forget the generation it must not go behind.
+      return Status::error(StatusCode::Corrupt,
+                           "store '" + directory +
+                               "' has a rollback watermark but neither a commit marker nor a "
+                               "generation; refusing to begin it again");
+    }
     for (const DirectoryEntry& entry : entries.value()) {
-      if (entry.regular_file && has_suffix(entry.name, store_format::kStagingSuffix)) {
-        const Status removed = remove_file(root / entry.name);
-        if (!removed.ok()) {
-          return removed;
-        }
+      if (entry.regular_file && is_staging_file_name(entry.name)) {
+        retire(entry);
       }
     }
     store.created_ = true;
@@ -407,8 +452,7 @@ Result<DurableStore> DurableStore::open(const std::string& directory, bool creat
   // Rollback boundary, checked before the generation is adopted: the marker may
   // never point behind the watermark. Checking first also means a rolled-back
   // store reports the rollback rather than the missing file it implies.
-  const std::filesystem::path watermark_path = root / std::string(store_format::kWatermarkName);
-  if (file_exists(watermark_path)) {
+  if (watermark_present.value()) {
     auto content = read_file_bounded(watermark_path, kMaxMarkerRead);
     if (!content.ok()) {
       return content.status();
@@ -444,28 +488,14 @@ Result<DurableStore> DurableStore::open(const std::string& directory, bool creat
     if (!entry.regular_file) {
       continue;
     }
-    if (has_suffix(entry.name, store_format::kStagingSuffix)) {
-      const Status removed = remove_file(root / entry.name);
-      if (!removed.ok()) {
-        return removed;
-      }
-      continue;
-    }
-    if (!has_suffix(entry.name, store_format::kStateSuffix)) {
+    if (is_staging_file_name(entry.name)) {
+      retire(entry);
       continue;
     }
     auto generation = parse_state_file_name(entry.name);
-    if (!generation.ok()) {
-      continue;
-    }
-    if (generation.value() == store.commit_.generation) {
-      continue;
-    }
-    if (generation.value() > store.commit_.generation || generation.value() < retain_floor) {
-      const Status removed = remove_file(root / entry.name);
-      if (!removed.ok()) {
-        return removed;
-      }
+    if (generation.ok() &&
+        (generation.value() > store.commit_.generation || generation.value() < retain_floor)) {
+      retire(entry);
     }
   }
   return store;
@@ -490,11 +520,7 @@ Result<StoreState> DurableStore::load_committed() const {
     return Status::error(StatusCode::Corrupt,
                          "committed generation does not match the digest in the commit marker");
   }
-  auto payload = unwrap_container(content.value());
-  if (!payload.ok()) {
-    return payload.status();
-  }
-  return decode_state(payload.value());
+  return decode_generation_file(content.value());
 }
 
 Result<StoreOpenOutcome> DurableStore::read_committed() const {
@@ -513,10 +539,19 @@ Result<StoreOpenOutcome> DurableStore::read_committed() const {
 }
 
 Result<CommitRecord> DurableStore::commit(const StoreState& state, CrashPoint crash_point) {
+  if (commit_.generation == UINT64_MAX) {
+    return Status::error(StatusCode::Overflow, "the store generation counter is exhausted");
+  }
   const std::uint64_t generation = commit_.generation + 1;
   auto payload = encode_state(state);
   if (!payload.ok()) {
     return payload.status();
+  }
+  // What no open could adopt is never published.
+  const auto adoptable = decode_state(payload.value());
+  if (!adoptable.ok()) {
+    return Status::error(adoptable.code(),
+                         "the state could not be read back: " + adoptable.message());
   }
   const std::string container = make_container(payload.value());
 
@@ -536,6 +571,28 @@ Result<CommitRecord> DurableStore::commit(const StoreState& state, CrashPoint cr
   const std::filesystem::path final_path = path_from_utf8(state_file_path(generation));
   const std::filesystem::path staging_path =
       path_from_utf8(state_file_path(generation) + std::string(store_format::kStagingSuffix));
+
+  const std::filesystem::path marker_path = root / std::string(store_format::kCommitMarkerName);
+  // A writer publishes on top of the generation it adopted and of no other.
+  {
+    auto present = path_exists(marker_path);
+    if (!present.ok()) {
+      return present.status();
+    }
+    bool unchanged = present.value() == (commit_.generation != 0);
+    if (unchanged && present.value()) {
+      auto current = read_file_bounded(marker_path, kMaxMarkerRead);
+      if (!current.ok()) {
+        return current.status();
+      }
+      unchanged = current.value() == make_marker(commit_);
+    }
+    if (!unchanged) {
+      return Status::error(StatusCode::StaleAuthority,
+                           "the commit marker of '" + directory_ +
+                               "' is no longer the one this writer adopted");
+    }
+  }
 
   Status status = remove_file(staging_path);
   if (!status.ok()) {
@@ -569,20 +626,36 @@ Result<CommitRecord> DurableStore::commit(const StoreState& state, CrashPoint cr
   }
   apply_crash_point(crash_point, CrashPoint::AfterStatePublish);
 
-  const std::filesystem::path marker_path = root / std::string(store_format::kCommitMarkerName);
   const std::filesystem::path marker_staging =
       root / (std::string(store_format::kCommitMarkerName) + std::string(store_format::kStagingSuffix));
   const std::string marker_bytes = make_marker(record);
-  status = write_file_durable(marker_staging, marker_bytes);
+  // A publication that fails before the commit point takes back what it published: a first
+  // generation without a marker would keep the store from ever opening again.
+  const auto withdraw = [&marker_staging, &final_path](Status failure) {
+    const Status marker_removed = remove_file(marker_staging);
+    (void)marker_removed;
+    const Status generation_removed = remove_file(final_path);
+    (void)generation_removed;
+    return failure;
+  };
+  status = sync_directory(root);
+  if (status.ok()) {
+    status = write_file_durable(marker_staging, marker_bytes);
+  }
   if (!status.ok()) {
-    return status;
+    return withdraw(status);
   }
   apply_crash_point(crash_point, CrashPoint::BeforeHeadCommit);
 
   status = replace_file_atomic(marker_staging, marker_path);
   if (!status.ok()) {
-    return status;
+    // The marker decides, not the answer of the call that replaced it.
+    auto current = read_file_bounded(marker_path, kMaxMarkerRead);
+    if (!current.ok() || current.value() != marker_bytes) {
+      return withdraw(status);
+    }
   }
+  status = sync_directory(root);
   // ---- COMMIT POINT: the generation named by the marker is now authoritative.
   apply_crash_point(crash_point, CrashPoint::AfterHeadCommit);
 
@@ -615,12 +688,9 @@ Result<CommitRecord> DurableStore::commit(const StoreState& state, CrashPoint cr
       if (!entry.regular_file) {
         continue;
       }
-      if (has_suffix(entry.name, store_format::kStagingSuffix)) {
+      if (is_staging_file_name(entry.name)) {
         const Status removed = remove_file(root / entry.name);
         (void)removed;
-        continue;
-      }
-      if (!has_suffix(entry.name, store_format::kStateSuffix)) {
         continue;
       }
       auto parsed = parse_state_file_name(entry.name);

@@ -78,11 +78,11 @@ load_shedding::Status forge_committed_payload(const std::string& store, std::uin
   for (std::size_t index = 0; index < Digest::kBytes; ++index) {
     forged[16 + index] = static_cast<char>(digest.bytes()[index]);
   }
-  for (int index = 0; index < 8; ++index) {
+  for (std::size_t index = 0; index < 8; ++index) {
     forged[48 + index] = static_cast<char>((container.size() >> (8 * index)) & 0xFFu);
   }
   const std::uint32_t checksum = crc32c_reference(forged.substr(0, 112));
-  for (int index = 0; index < 4; ++index) {
+  for (std::size_t index = 0; index < 4; ++index) {
     forged[112 + index] = static_cast<char>((checksum >> (8 * index)) & 0xFFu);
   }
   const Status written = ls_test::write_bytes(store_path(store, state_file_name(generation)), container);
@@ -193,7 +193,7 @@ LS_TEST(hardening, an_unsupported_marker_version_is_refused) {
   std::string forged = marker.value();
   forged[4] = 7;  // format version
   const std::uint32_t checksum = crc32c_reference(forged.substr(0, 112));
-  for (int index = 0; index < 4; ++index) {
+  for (std::size_t index = 0; index < 4; ++index) {
     forged[112 + index] = static_cast<char>((checksum >> (8 * index)) & 0xFFu);
   }
   LS_REQUIRE_OK_STATUS(ls_test::write_bytes(store_path(store, "HEAD"), forged));

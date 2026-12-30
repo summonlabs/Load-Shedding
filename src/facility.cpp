@@ -50,6 +50,9 @@ Status LoadRecord::validate() const {
   if (!ref_valid.ok()) {
     return ref_valid;
   }
+  if (load_class > LoadClass::Deferrable || priority > PriorityClass::Optional) {
+    return Status::error(StatusCode::Unsupported, "load carries a class or priority this build does not know");
+  }
   const Status contribution_valid = contribution.validate("load contribution");
   if (!contribution_valid.ok()) {
     return contribution_valid;

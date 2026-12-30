@@ -6,10 +6,10 @@
 // Nothing is invented to "balance" the deficit.
 
 #include <cstdint>
-#include <filesystem>
 #include <iostream>
 #include <string>
 
+#include "example_store.hpp"
 #include "load_shedding/engine.hpp"
 #include "load_shedding/json_io.hpp"
 
@@ -17,10 +17,10 @@ using namespace load_shedding;
 
 int main(int argc, char** argv) {
   const std::string store =
-      argc > 1 ? argv[1]
-               : (std::filesystem::temp_directory_path() / "load-shedding-example-unknown").string();
-  std::error_code error;
-  std::filesystem::remove_all(store, error);
+      example::choose_store(argc > 1 ? argv[1] : nullptr, "load-shedding-example-unknown");
+  if (store.empty()) {
+    return 1;
+  }
 
   EngineOptions options;
   options.store_directory = store;
@@ -115,6 +115,6 @@ int main(int argc, char** argv) {
               << ", " << to_string(consideration.load_class) << "): "
               << to_string(consideration.verdict) << "\n";
   }
-  std::filesystem::remove_all(store, error);
+  example::remove_store(store);
   return 0;
 }

@@ -633,6 +633,9 @@ Result<SheddingPolicy> policy_from_json(const JsonValue& value) {
   if (!schema.ok()) {
     return schema.status();
   }
+  if (schema.value() > std::numeric_limits<std::uint32_t>::max()) {
+    return Status::error(StatusCode::Unsupported, "policy schema version is not supported by this build");
+  }
   policy.schema_version = static_cast<std::uint32_t>(schema.value());
   auto mode = string_member(value, "mode", "whole-load-greedy", false);
   if (!mode.ok()) {
@@ -699,6 +702,17 @@ Result<SheddingPolicy> policy_from_json(const JsonValue& value) {
       }
       StageDefinition stage;
       stage.index = StageIndex::from_ordinal(ordinal);
+      // The position in the document is the order of the stages. A document that says something
+      // else is refused, not reordered behind the operator's back.
+      auto declared_index = uint_member(entry, "index", ordinal, false);
+      if (!declared_index.ok()) {
+        return declared_index.status();
+      }
+      if (declared_index.value() != ordinal) {
+        return Status::error(StatusCode::InvalidArgument,
+                             "the stage at position " + std::to_string(ordinal) + " declares index " +
+                                 std::to_string(declared_index.value()));
+      }
       auto stage_name = string_member(entry, "name", "", true);
       if (!stage_name.ok()) {
         return stage_name.status();
@@ -869,7 +883,9 @@ Result<LoadRecord> load_record_from_json(const JsonValue& value) {
     return note.status();
   }
   load.note = note.value();
-  auto state = string_member(value, "evidence_state", "known", false);
+  // Without an amount nothing is known: a missing number is never read as zero.
+  const bool measured = !member_is_absent(value.find("contribution_watts"));
+  auto state = string_member(value, "evidence_state", measured ? "known" : "unknown", false);
   if (!state.ok()) {
     return state.status();
   }
@@ -878,6 +894,10 @@ Result<LoadRecord> load_record_from_json(const JsonValue& value) {
     return parsed_state.status();
   }
   load.contribution.state = parsed_state.value();
+  if (load.contribution.state == EvidenceState::Known && !measured) {
+    return Status::error(StatusCode::InvalidArgument,
+                         "a known contribution needs the member 'contribution_watts'");
+  }
   auto tick = uint_member(value, "tick", 0, true);
   if (!tick.ok()) {
     return tick.status();
@@ -987,6 +1007,11 @@ Result<FacilitySnapshot> facility_snapshot_from_json(const JsonValue& value) {
     return parsed_state.status();
   }
   snapshot.total_demand.state = parsed_state.value();
+  if (snapshot.total_demand.state == EvidenceState::Known &&
+      member_is_absent(value.find("total_demand_watts"))) {
+    return Status::error(StatusCode::InvalidArgument,
+                         "a known total demand needs the member 'total_demand_watts'");
+  }
   auto demand = uint_member(value, "total_demand_watts", 0, false);
   if (!demand.ok()) {
     return demand.status();

@@ -6,10 +6,10 @@
 // convention.
 
 #include <cstdint>
-#include <filesystem>
 #include <iostream>
 #include <string>
 
+#include "example_store.hpp"
 #include "load_shedding/engine.hpp"
 #include "load_shedding/json_io.hpp"
 
@@ -52,10 +52,10 @@ FacilitySnapshot facility(std::uint64_t generation, std::uint64_t tick) {
 
 int main(int argc, char** argv) {
   const std::string store =
-      argc > 1 ? argv[1]
-               : (std::filesystem::temp_directory_path() / "load-shedding-example-stale").string();
-  std::error_code error;
-  std::filesystem::remove_all(store, error);
+      example::choose_store(argc > 1 ? argv[1] : nullptr, "load-shedding-example-stale");
+  if (store.empty()) {
+    return 1;
+  }
 
   EngineOptions options;
   options.store_directory = store;
@@ -143,6 +143,6 @@ int main(int argc, char** argv) {
   fenced.incarnation = current.incarnation;
   report("request claiming the current epoch", engine.value().plan(fenced).status());
 
-  std::filesystem::remove_all(store, error);
+  example::remove_store(store);
   return 0;
 }

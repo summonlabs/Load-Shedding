@@ -56,11 +56,14 @@ Status SheddingPlan::verify() const {
       return invariant_failure(invariants::kActionContributionMatches,
                                "selected action carries a non-positive expected contribution");
     }
-    for (std::size_t other = index + 1; other < actions.size(); ++other) {
-      if (actions[index].load == actions[other].load) {
-        return invariant_failure(invariants::kUniqueActions,
-                                 "load '" + actions[index].load.value() + "' is selected twice");
-      }
+    // Only a load of a sheddable class is selected without an emergency grant.
+    if ((actions[index].load_class == LoadClass::Protected ||
+         actions[index].load_class == LoadClass::NonSheddable) &&
+        actions[index].reason != ReasonCode::EmergencyStageEligible) {
+      return invariant_failure(invariants::kNoProtectedSelected,
+                               "load '" + actions[index].load.value() + "' of class " +
+                                   std::string(to_string(actions[index].load_class)) +
+                                   " is selected without an emergency grant");
     }
     if (!actions[index].stage.is_set()) {
       return invariant_failure(invariants::kStageOrderRespected,
@@ -83,6 +86,18 @@ Status SheddingPlan::verify() const {
       return invariant_failure(invariants::kStageOrderRespected,
                                "selected action names a stage that the plan does not summarise");
     }
+  }
+
+  std::vector<std::string_view> selected_loads;
+  selected_loads.reserve(actions.size());
+  for (const ShedAction& action : actions) {
+    selected_loads.push_back(action.load.value());
+  }
+  std::sort(selected_loads.begin(), selected_loads.end());
+  const auto twice = std::adjacent_find(selected_loads.begin(), selected_loads.end());
+  if (twice != selected_loads.end()) {
+    return invariant_failure(invariants::kUniqueActions,
+                             "load '" + std::string(*twice) + "' is selected twice");
   }
 
   // 2. The selected total is exactly the sum of the actions.
@@ -278,6 +293,107 @@ Status SheddingPlan::verify() const {
                                    std::to_string(check.recorded) +
                                    " but the explanation trace derives " +
                                    std::to_string(check.derived));
+    }
+  }
+
+  // 6c. Every recorded amount is re-derived from the explanation trace in the same way.
+  struct Amounts {
+    Power eligible;
+    Power remaining;
+    Power protected_loads;
+    Power non_sheddable;
+    Power unavailable;
+  } amounts;
+  for (const LoadConsideration& consideration : considerations) {
+    Power* total = nullptr;
+    switch (consideration.verdict) {
+      case LoadVerdict::Selected:
+        total = &amounts.eligible;
+        break;
+      case LoadVerdict::SkippedCoverageMet:
+      case LoadVerdict::SkippedStageCap:
+      case LoadVerdict::SkippedStageLoadCap:
+      case LoadVerdict::SkippedNoOvershoot: {
+        auto remaining = checked_add(amounts.remaining, consideration.contribution);
+        if (!remaining.ok()) {
+          return invariant_failure(invariants::kClosureCountsMatch, remaining.message());
+        }
+        amounts.remaining = remaining.value();
+        total = &amounts.eligible;
+        break;
+      }
+      case LoadVerdict::ProtectedClass:
+      case LoadVerdict::NonSheddableClass:
+      case LoadVerdict::ProtectedPriority:
+      case LoadVerdict::ObligationActive:
+        total = &amounts.protected_loads;
+        break;
+      case LoadVerdict::ClassNotEligible:
+      case LoadVerdict::PriorityNotInPolicy:
+      case LoadVerdict::StageEmergencyDenied:
+        total = &amounts.non_sheddable;
+        break;
+      case LoadVerdict::OutOfService:
+      case LoadVerdict::MinOnNotElapsed:
+      case LoadVerdict::EvidenceStale:
+      case LoadVerdict::EvidenceGenerationLag:
+        total = &amounts.unavailable;
+        break;
+      default:
+        break;
+    }
+    if (total == nullptr) {
+      continue;
+    }
+    auto next = checked_add(*total, consideration.contribution);
+    if (!next.ok()) {
+      return invariant_failure(invariants::kClosureCountsMatch, next.message());
+    }
+    *total = next.value();
+  }
+  const struct {
+    const char* name;
+    Power recorded;
+    Power derived;
+  } amount_checks[] = {
+      {"closure.eligible_known_capacity", closure.eligible_known_capacity, amounts.eligible},
+      {"closure.remaining_eligible_known_capacity", closure.remaining_eligible_known_capacity,
+       amounts.remaining},
+      {"closure.protected_known_amount", closure.protected_known_amount, amounts.protected_loads},
+      {"closure.non_sheddable_known_amount", closure.non_sheddable_known_amount,
+       amounts.non_sheddable},
+      {"closure.unavailable_known_amount", closure.unavailable_known_amount, amounts.unavailable},
+  };
+  for (const auto& check : amount_checks) {
+    if (check.recorded != check.derived) {
+      return invariant_failure(invariants::kClosureCountsMatch,
+                               std::string(check.name) + " is recorded as " +
+                                   check.recorded.to_string() + " but the explanation trace derives " +
+                                   check.derived.to_string());
+    }
+  }
+
+  // 6d. A stage summary counts what the actions of its stage are.
+  for (const StageSummary& summary : stages) {
+    std::uint64_t selected = 0;
+    Power selected_power = Power::zero();
+    for (const ShedAction& action : actions) {
+      if (action.stage != summary.index) {
+        continue;
+      }
+      ++selected;
+      auto next = checked_add(selected_power, action.expected_contribution);
+      if (!next.ok()) {
+        return invariant_failure(invariants::kSelectedSumMatches, next.message());
+      }
+      selected_power = next.value();
+    }
+    if (selected != summary.selected || selected_power != summary.selected_power) {
+      return invariant_failure(invariants::kSelectedSumMatches,
+                               "the summary of " + summary.index.to_string() + " records " +
+                                   std::to_string(summary.selected) + " loads and " +
+                                   summary.selected_power.to_string() + " but the actions give " +
+                                   std::to_string(selected) + " and " + selected_power.to_string());
     }
   }
 

@@ -39,9 +39,14 @@ int run_all(int argc, char** argv) {
   // is still on the console instead of being lost with the buffer.
   std::cout << std::unitbuf;
   std::string filter;
+  std::string only;
   for (int index = 1; index < argc; ++index) {
     const std::string argument = argv[index];
-    if (argument == "--filter" && index + 1 < argc) {
+    if (argument == "--case" && index + 1 < argc) {
+      // Exactly the one case of that name; the exit status is 2 when there is none.
+      only = argv[index + 1];
+      ++index;
+    } else if (argument == "--filter" && index + 1 < argc) {
       filter = argv[index + 1];
       ++index;
     } else if (argument.rfind("--filter=", 0) == 0) {
@@ -52,7 +57,8 @@ int run_all(int argc, char** argv) {
   int executed = 0;
   for (const TestCase& test : registry()) {
     const std::string full_name = test.suite + "." + test.name;
-    if (!filter.empty() && full_name.find(filter) == std::string::npos) {
+    if ((!filter.empty() && full_name.find(filter) == std::string::npos) ||
+        (!only.empty() && test.name != only)) {
       continue;
     }
     ++executed;
@@ -78,6 +84,9 @@ int run_all(int argc, char** argv) {
     }
   }
   std::cout << "\n" << (executed - failed_tests) << "/" << executed << " test(s) passed\n";
+  if (!only.empty() && executed == 0) {
+    return 2;
+  }
   return failed_tests == 0 && executed > 0 ? 0 : 1;
 }
 

@@ -136,7 +136,8 @@ the window are removed on open.
 
 | On-disk condition | Result |
 | --- | --- |
-| no marker, no published generation | empty store; staging residue removed |
+| no marker, no published generation, no watermark | empty store; staging residue removed |
+| no marker, no published generation, but a watermark | `corrupt`: the store has lost its state |
 | no marker, published generation present | `corrupt`: refuses to guess whether the generation was meant to be authoritative |
 | marker malformed, wrong magic, wrong version, bad CRC, wrong size | `corrupt` / `unsupported` |
 | named generation missing | `not-found` |

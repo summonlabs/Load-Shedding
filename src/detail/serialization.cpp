@@ -311,8 +311,11 @@ Status put_obligation(Writer& writer, const ProtectedObligation& obligation) {
   if (!written.ok()) {
     return written;
   }
+  // An obligation that is not bound to a single load carries the empty reference.
   const Status load_written =
-      put_ref(writer, obligation.load, limits::kMaxLoadRefBytes, "obligation load reference");
+      obligation.load.empty()
+          ? writer.text(std::string_view(), limits::kMaxLoadRefBytes, "obligation load reference")
+          : put_ref(writer, obligation.load, limits::kMaxLoadRefBytes, "obligation load reference");
   if (!load_written.ok()) {
     return load_written;
   }
@@ -331,11 +334,17 @@ Result<ProtectedObligation> get_obligation(Reader& reader) {
     return ref.status();
   }
   obligation.ref = ref.value();
-  auto load = get_ref(reader, limits::kMaxLoadRefBytes, "obligation load reference");
-  if (!load.ok()) {
-    return load.status();
+  auto load_text = reader.text(limits::kMaxLoadRefBytes, "obligation load reference");
+  if (!load_text.ok()) {
+    return load_text.status();
   }
-  obligation.load = load.value();
+  if (!load_text.value().empty()) {
+    auto load = LoadRef::parse(load_text.value());
+    if (!load.ok()) {
+      return load.status();
+    }
+    obligation.load = load.value();
+  }
   auto reserved = get_power(reader);
   if (!reserved.ok()) {
     return reserved.status();

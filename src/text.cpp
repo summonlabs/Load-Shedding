@@ -233,7 +233,8 @@ Status validate_relative_component(std::string_view text, const char* what) {
   const std::string upper = ascii_upper(text);
   const std::string_view stem =
       upper.find('.') == std::string::npos ? std::string_view(upper) : std::string_view(upper).substr(0, upper.find('.'));
-  if (is_reserved_device_name(stem)) {
+  // The platform ignores blanks between the name and its ending.
+  if (is_reserved_device_name(stem.substr(0, stem.find_last_not_of(' ') + 1))) {
     return Status::error(StatusCode::Rejected, label + " names a reserved platform device");
   }
   return Status::success();

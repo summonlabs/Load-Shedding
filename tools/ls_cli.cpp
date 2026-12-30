@@ -5,6 +5,7 @@
 // contains no shedding policy, no selection rule, and no accounting of its own.
 
 #include <algorithm>
+#include <exception>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -284,7 +285,7 @@ Result<int> command_load(const Session& session, const Arguments& arguments,
     return priority.status();
   }
   document.set("priority", JsonValue::text(priority.value()));
-  auto state = arguments.value_or("evidence-state", "known");
+  auto state = arguments.value_or("evidence-state", arguments.has("contribution") ? "known" : "unknown");
   if (!state.ok()) {
     return state.status();
   }
@@ -398,7 +399,11 @@ Result<int> command_protected(const Session& session, const Arguments& arguments
     return ref_text.status();
   }
   document.set("ref", JsonValue::text(ref_text.value()));
-  document.set("load", JsonValue::text(arguments.value_or("load", "").value()));
+  auto load_text = arguments.value_or("load", "");
+  if (!load_text.ok()) {
+    return load_text.status();
+  }
+  document.set("load", JsonValue::text(load_text.value()));
   auto reserved = arguments.unsigned_value("reserved");
   if (!reserved.ok()) {
     return reserved.status();
@@ -508,7 +513,11 @@ Result<int> command_plan(const Session& session, const Arguments& arguments) {
   }
   request.tick = tick.value();
   request.emergency_authority = arguments.has("emergency");
-  request.emergency_justification = arguments.value_or("justification", "").value();
+  auto justification = arguments.value_or("justification", "");
+  if (!justification.ok()) {
+    return justification.status();
+  }
+  request.emergency_justification = justification.value();
 
   auto outcome = instance.plan(request);
   if (!outcome.ok()) {
@@ -947,6 +956,17 @@ int run(const Session& session, const Arguments& arguments) {
     return static_cast<int>(ExitCode::Ok);
   }
 
+  // Everything the command line says is checked before a store is opened, so a mistyped
+  // command changes nothing and is not taken for another one.
+  const Status valid = check_arguments(arguments);
+  if (!valid.ok()) {
+    emit_error(session, valid);
+    if (!session.json_output && valid.message().rfind("unknown command", 0) == 0) {
+      std::cerr << "\n" << kUsage;
+    }
+    return static_cast<int>(ExitCode::Usage);
+  }
+
   // A recognised command that fails is an operation failure (exit 1); an
   // unrecognised command is a usage error (exit 2). The distinction matters to a
   // script that must tell "refused" from "misinvoked".
@@ -1018,15 +1038,26 @@ int run(const Session& session, const Arguments& arguments) {
 
 int main(int argc, char** argv) {
   using namespace load_shedding::cli;
-  auto arguments = parse_arguments(argc, argv);
-  if (!arguments.ok()) {
-    std::cerr << "error: " << arguments.status().to_string() << "\n";
-    return 2;
+  try {
+    auto arguments = parse_arguments(argc, argv);
+    if (!arguments.ok()) {
+      std::cerr << "error: " << arguments.status().to_string() << "\n";
+      return 2;
+    }
+    auto session = parse_session(arguments.value());
+    if (!session.ok()) {
+      std::cerr << "error: " << session.status().to_string() << "\n";
+      return 2;
+    }
+    const int code = run(session.value(), arguments.value());
+    std::cout.flush();
+    if (!std::cout) {
+      std::cerr << "error: the answer could not be written\n";
+      return code == 0 ? 1 : code;
+    }
+    return code;
+  } catch (const std::exception& error) {
+    std::cerr << "error: internal failure: " << error.what() << "\n";
+    return 1;
   }
-  auto session = parse_session(arguments.value());
-  if (!session.ok()) {
-    std::cerr << "error: " << session.status().to_string() << "\n";
-    return 2;
-  }
-  return run(session.value(), arguments.value());
 }

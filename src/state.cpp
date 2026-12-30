@@ -203,9 +203,9 @@ void apply_retention(StoreState& state, const RetentionLimits& limits) {
     state.audit.erase(state.audit.begin(), state.audit.begin() + static_cast<std::ptrdiff_t>(excess));
   }
   if (limits.recoveries != 0 && state.recoveries.size() > limits.recoveries) {
-    const std::size_t excess = state.recoveries.size() - limits.recoveries;
-    state.recoveries.erase(state.recoveries.begin(),
-                           state.recoveries.begin() + static_cast<std::ptrdiff_t>(excess));
+    // Most recent first: the oldest decisions are the last ones.
+    state.recoveries.erase(state.recoveries.begin() + static_cast<std::ptrdiff_t>(limits.recoveries),
+                           state.recoveries.end());
   }
   if (limits.idempotency != 0 && state.idempotency.size() > limits.idempotency) {
     state.idempotency.resize(limits.idempotency);

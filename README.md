@@ -69,6 +69,7 @@ tools/ls_cli.cpp             administration CLI (thin adapter over the library)
 examples/                    runnable lifecycle and failure-path examples
 bench/bench_plan.cpp         completed-operation benchmark
 tests/                       proof-obligation suites and their support code
+tests/contract/              one test program for each subject of this document
 downstream/consumer/         independent find_package consumer
 ```
 
@@ -242,7 +243,10 @@ encode whole state → write staging generation → flush → read back and veri
   exactly the evidence that generation recorded, with its original generations and
   ticks.
 * Unpublished generations, staging files and stale generations are retired on
-  open; the retained window is two generations.
+  open; the retained window is two generations. Only the names of the store
+  format are, and an inspection retires nothing.
+* A store with a watermark but neither a marker nor a generation has lost its
+  state. It is refused and not begun again.
 * Store paths are validated against the documented trust model: the directory and
   every existing ancestor must not be a symbolic link, junction or other reparse
   point, and the path must be valid UTF-8, bounded and free of NUL bytes. Checks
@@ -379,8 +383,8 @@ reports, and removes its store afterwards.
   `not-found`; the window is bounded by configuration.
 * Rollback detection is bounded by the store's own watermark. An attacker who can
   restore both the marker and the watermark is outside the documented trust model.
-* POSIX and GCC/Clang branches exist and are structurally sound, but only the
-  Windows/MSVC configuration has been built and run. They are unverified.
+* Windows builds are verified with MSVC and with the GCC and Clang of MinGW-w64.
+  The POSIX branches compile, but they have not been run. They are unverified.
 * No physical electrical equipment was used. All actuation-adjacent evidence in
   the tests and examples is synthetic and labelled as such.
 * The store directory is trusted once validated; the library does not defend

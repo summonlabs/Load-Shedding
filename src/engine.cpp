@@ -17,14 +17,6 @@
 #include "load_shedding/text.hpp"
 
 namespace load_shedding {
-namespace {
-
-Status authority_error(const char* what) {
-  return Status::error(StatusCode::StaleAuthority, what);
-}
-
-}  // namespace
-
 class Engine::Impl {
  public:
   EngineOptions options;
@@ -85,7 +77,15 @@ class Engine::Impl {
     entry.incarnation = state.incarnation;
     entry.request = request;
     entry.plan = plan;
-    entry.detail = detail.size() > limits::kMaxNoteBytes ? detail.substr(0, limits::kMaxNoteBytes) : detail;
+    entry.detail = detail;
+    if (entry.detail.size() > limits::kMaxNoteBytes) {
+      // Cut between two characters: half of one is no text the store accepts.
+      std::size_t end = limits::kMaxNoteBytes;
+      while (end > 0 && (static_cast<unsigned char>(detail[end]) & 0xC0u) == 0x80u) {
+        --end;
+      }
+      entry.detail.resize(end);
+    }
     entry.detail_digest = Digest::of(entry.detail);
     state.audit.push_back(std::move(entry));
   }
@@ -97,7 +97,7 @@ class Engine::Impl {
       auto reloaded = store.load_committed();
       if (reloaded.ok()) {
         state = std::move(reloaded.value());
-      } else if (reloaded.code() == StatusCode::NotFound) {
+      } else if (store.commit_record().generation == 0) {
         state = detail::StoreState{};
       } else {
         failed = true;
@@ -154,6 +154,38 @@ class Engine::Impl {
                                std::to_string(request.value()));
     }
     return *found;
+  }
+
+  /// Every counter a mutation advances still has a next value. Asked before anything is
+  /// changed, so that an exhausted counter never leaves half a mutation in memory.
+  Status check_counters() const {
+    if (!state.revision.next().ok() || !state.evidence_generation.next().ok() ||
+        state.next_sequence == UINT64_MAX) {
+      return Status::error(StatusCode::Overflow, "a state counter is exhausted");
+    }
+    return Status::success();
+  }
+
+  /// Refuses a request identity that was accepted and has left the replay window since: it
+  /// must not be decided a second time under its old identity.
+  Status check_not_retired(RequestId request) const {
+    const bool audited =
+        std::any_of(state.audit.begin(), state.audit.end(), [request](const AuditEntry& entry) {
+          return entry.request == request && (entry.kind == AuditKind::PlanCommitted ||
+                                              entry.kind == AuditKind::RecoveryDecided ||
+                                              entry.kind == AuditKind::EffectObserved);
+        });
+    const bool planned =
+        std::any_of(state.plans.begin(), state.plans.end(), [request](const SheddingPlan& plan) {
+          return plan.identity.request_id == request;
+        });
+    if (audited || planned || find_recovery(request).ok() || find_effect(request).ok()) {
+      return Status::error(StatusCode::NotFound,
+                           "request identity " + std::to_string(request.value()) +
+                               " was accepted before and has left the replay window; it is not "
+                               "decided again");
+    }
+    return Status::success();
   }
 
   Status check_tick(Tick tick) const {
@@ -252,6 +284,14 @@ Result<Engine> Engine::open(const EngineOptions& options) {
       options.max_audit_entries == 0 || options.max_idempotency_entries == 0) {
     return Status::error(StatusCode::InvalidArgument, "retention limits must be greater than zero");
   }
+  if (options.max_plans_retained > limits::kMaxPlansRetained ||
+      options.max_effect_records > limits::kMaxEffectRecords ||
+      options.max_audit_entries > limits::kMaxAuditEntries ||
+      options.max_idempotency_entries > limits::kMaxIdempotencyEntries) {
+    // A state that retains more than the format's bounds could not be read back.
+    return Status::error(StatusCode::InvalidArgument,
+                         "retention limits must not exceed the bounds of the store format");
+  }
   if (options.max_idempotency_entries > options.max_plans_retained) {
     return Status::error(StatusCode::InvalidArgument,
                          "the replay window must not exceed the retained plan window: a replayed "
@@ -320,8 +360,10 @@ Result<Engine> Engine::open(const EngineOptions& options) {
   auto state = impl.store.load_committed();
   if (state.ok()) {
     impl.state = std::move(state.value());
-  } else if (state.code() == StatusCode::NotFound) {
+  } else if (impl.store.commit_record().generation == 0) {
+    // Nothing was ever committed here: the logical clock begins where the caller says.
     impl.state = detail::StoreState{};
+    impl.state.tick = options.initial_tick;
   } else {
     return state.status();
   }
@@ -451,6 +493,11 @@ Result<AuthorityEpoch> Engine::take_authority(Incarnation incarnation, Authority
   if (!requested_epoch.is_set()) {
     return Status::error(StatusCode::InvalidArgument, "requested authority epoch must be set");
   }
+  if (impl.failed) {
+    // What is in memory was neither published nor read back, so it must not be published now.
+    return Status::error(StatusCode::IoFailure,
+                         "this engine lost its durable state and refuses further mutation");
+  }
   if (impl.writer && incarnation == impl.state.incarnation &&
       requested_epoch == impl.state.authority_epoch) {
     return impl.state.authority_epoch;
@@ -501,7 +548,7 @@ Result<AuthorityEpoch> Engine::take_authority(Incarnation incarnation, Authority
     auto committed = store.value().load_committed();
     if (committed.ok()) {
       impl.state = std::move(committed.value());
-    } else if (committed.code() == StatusCode::NotFound) {
+    } else if (store.value().commit_record().generation == 0) {
       impl.state = detail::StoreState{};
     } else {
       return abandon(committed.status());
@@ -541,6 +588,10 @@ Result<PolicyGeneration> Engine::install_policy(const SheddingPolicy& policy,
   const Status authorized = impl.check_writer(authority_epoch, incarnation);
   if (!authorized.ok()) {
     return authorized;
+  }
+  const Status counters = impl.check_counters();
+  if (!counters.ok()) {
+    return counters;
   }
   const Status valid = policy.validate();
   if (!valid.ok()) {
@@ -584,6 +635,10 @@ Result<StateRevision> Engine::upsert_load(const LoadRecord& load, AuthorityEpoch
   if (!authorized.ok()) {
     return authorized;
   }
+  const Status counters = impl.check_counters();
+  if (!counters.ok()) {
+    return counters;
+  }
   LoadRecord updated = load;
   const Status valid = updated.validate();
   if (!valid.ok()) {
@@ -594,6 +649,9 @@ Result<StateRevision> Engine::upsert_load(const LoadRecord& load, AuthorityEpoch
     return tick_valid;
   }
   const LoadRecord* existing = impl.state.snapshot.find(updated.ref);
+  if (existing == nullptr && impl.state.snapshot.loads.size() >= limits::kMaxLoads) {
+    return Status::error(StatusCode::LimitExceeded, "the snapshot already holds the most loads it may");
+  }
   if (existing != nullptr && updated.contribution.tick < existing->contribution.tick) {
     return Status::error(StatusCode::StaleEvidenceGeneration,
                          "load '" + updated.ref.value() + "' already carries evidence from tick " +
@@ -647,6 +705,10 @@ Result<StateRevision> Engine::remove_load(const LoadRef& load, AuthorityEpoch au
   const Status authorized = impl.check_writer(authority_epoch, incarnation);
   if (!authorized.ok()) {
     return authorized;
+  }
+  const Status counters = impl.check_counters();
+  if (!counters.ok()) {
+    return counters;
   }
   if (load.empty()) {
     return Status::error(StatusCode::InvalidArgument, "load reference must not be empty");
@@ -705,6 +767,10 @@ Result<StateRevision> Engine::upsert_obligation(const ProtectedObligation& oblig
   if (!authorized.ok()) {
     return authorized;
   }
+  const Status counters = impl.check_counters();
+  if (!counters.ok()) {
+    return counters;
+  }
   ProtectedObligation updated = obligation;
   const Status valid = updated.validate();
   if (!valid.ok()) {
@@ -713,6 +779,13 @@ Result<StateRevision> Engine::upsert_obligation(const ProtectedObligation& oblig
   const Status tick_valid = impl.check_tick(updated.tick);
   if (!tick_valid.ok()) {
     return tick_valid;
+  }
+  const bool known_obligation = std::any_of(
+      impl.state.snapshot.obligations.begin(), impl.state.snapshot.obligations.end(),
+      [&updated](const ProtectedObligation& recorded) { return recorded.ref == updated.ref; });
+  if (!known_obligation && impl.state.snapshot.obligations.size() >= limits::kMaxObligations) {
+    return Status::error(StatusCode::LimitExceeded,
+                         "the snapshot already holds the most obligations it may");
   }
   if (!updated.load.empty() && impl.state.snapshot.find(updated.load) == nullptr) {
     return Status::error(StatusCode::NotFound,
@@ -758,6 +831,10 @@ Result<StateRevision> Engine::remove_obligation(const ObligationRef& obligation,
   if (!authorized.ok()) {
     return authorized;
   }
+  const Status counters = impl.check_counters();
+  if (!counters.ok()) {
+    return counters;
+  }
   const auto found = std::lower_bound(impl.state.snapshot.obligations.begin(),
                                       impl.state.snapshot.obligations.end(), obligation,
                                       [](const ProtectedObligation& candidate,
@@ -799,6 +876,10 @@ Result<StateRevision> Engine::replace_snapshot(const FacilitySnapshot& snapshot,
   const Status authorized = impl.check_writer(authority_epoch, incarnation);
   if (!authorized.ok()) {
     return authorized;
+  }
+  const Status counters = impl.check_counters();
+  if (!counters.ok()) {
+    return counters;
   }
   FacilitySnapshot updated = snapshot;
   const Status valid = updated.validate();
@@ -900,8 +981,16 @@ Result<PlanOutcome> Engine::plan(const PlanRequest& request) {
   if (request.requested_reduction.is_zero()) {
     return Status::error(StatusCode::InvalidArgument, "requested reduction must be greater than zero");
   }
+  if (request.requested_reduction.watts() > limits::kMaxPowerWatts) {
+    return Status::error(StatusCode::OutOfRange, "requested reduction is outside the supported range");
+  }
   if (request.emergency_authority && request.emergency_justification.empty()) {
     return Status::error(StatusCode::InvalidArgument, "an emergency grant requires a justification");
+  }
+  const Status justification_valid = validate_text(
+      request.emergency_justification, limits::kMaxJustificationBytes, "emergency justification");
+  if (!justification_valid.ok()) {
+    return justification_valid;
   }
   const Status authorized = impl.check_writer(request.authority_epoch, request.incarnation);
   if (!authorized.ok()) {
@@ -936,9 +1025,6 @@ Result<PlanOutcome> Engine::plan(const PlanRequest& request) {
                              " is retained for a different decision kind");
   }
 
-  if (!impl.check_tick(request.tick).ok()) {
-    return impl.check_tick(request.tick);
-  }
   if (!impl.state.policy_installed) {
     return Status::error(StatusCode::PolicyViolation, "no shedding policy is installed");
   }
@@ -968,6 +1054,19 @@ Result<PlanOutcome> Engine::plan(const PlanRequest& request) {
                          "request targets revision " + std::to_string(request.base_revision.value()) +
                              " but the current revision is " +
                              std::to_string(impl.state.revision.value()));
+  }
+
+  const Status tick_valid = impl.check_tick(request.tick);
+  if (!tick_valid.ok()) {
+    return tick_valid;
+  }
+  const Status fresh = impl.check_not_retired(request.request_id);
+  if (!fresh.ok()) {
+    return fresh;
+  }
+  const Status counters = impl.check_counters();
+  if (!counters.ok()) {
+    return counters;
   }
 
   auto next_plan_generation = impl.state.plan_generation.next();
@@ -1022,7 +1121,7 @@ Result<PlanOutcome> Engine::plan(const PlanRequest& request) {
   outcome.plan = std::move(plan);
   outcome.attempt = next_attempt;
   outcome.replayed = false;
-  outcome.request_digest = plan_digest;
+  outcome.request_digest = request_digest;
   return outcome;
 }
 
@@ -1069,6 +1168,9 @@ Result<RecoveryDecision> Engine::recovery(const RecoveryRequest& request) {
   if (request.available_headroom.is_negative()) {
     return Status::error(StatusCode::InvalidArgument, "available headroom must not be negative");
   }
+  if (request.available_headroom.watts() > limits::kMaxPowerWatts) {
+    return Status::error(StatusCode::OutOfRange, "available headroom is outside the supported range");
+  }
   const Status authorized = impl.check_writer(request.authority_epoch, request.incarnation);
   if (!authorized.ok()) {
     return authorized;
@@ -1090,10 +1192,6 @@ Result<RecoveryDecision> Engine::recovery(const RecoveryRequest& request) {
                              " is retained for a different decision kind");
   }
 
-  const Status tick_valid = impl.check_tick(request.tick);
-  if (!tick_valid.ok()) {
-    return tick_valid;
-  }
   if (!impl.state.policy_installed) {
     return Status::error(StatusCode::PolicyViolation, "no shedding policy is installed");
   }
@@ -1115,6 +1213,18 @@ Result<RecoveryDecision> Engine::recovery(const RecoveryRequest& request) {
   if (!(request.base_revision == impl.state.revision)) {
     return Status::error(StatusCode::RevisionConflict,
                          "request targets revision " + std::to_string(request.base_revision.value()));
+  }
+  const Status tick_valid = impl.check_tick(request.tick);
+  if (!tick_valid.ok()) {
+    return tick_valid;
+  }
+  const Status fresh = impl.check_not_retired(request.request_id);
+  if (!fresh.ok()) {
+    return fresh;
+  }
+  const Status counters = impl.check_counters();
+  if (!counters.ok()) {
+    return counters;
   }
   auto plan = impl.find_plan(request.plan_id);
   if (!plan.ok()) {
@@ -1200,6 +1310,11 @@ Result<EffectObservation> Engine::observe_effect(const EffectObservationRequest&
   if (!request.plan_id.is_set()) {
     return Status::error(StatusCode::InvalidArgument, "effect record must name a plan");
   }
+  if (request.observed > EffectState::Shed || request.source > EffectSource::Synthetic ||
+      request.verification > EffectVerification::Contradicted) {
+    return Status::error(StatusCode::Unsupported,
+                         "effect record carries a state, source or verification this build does not know");
+  }
   const Status authorized = impl.check_writer(request.authority_epoch, request.incarnation);
   if (!authorized.ok()) {
     return authorized;
@@ -1216,10 +1331,6 @@ Result<EffectObservation> Engine::observe_effect(const EffectObservationRequest&
     return impl.find_effect(request.request_id);
   }
 
-  const Status tick_valid = impl.check_tick(request.tick);
-  if (!tick_valid.ok()) {
-    return tick_valid;
-  }
   auto plan = impl.find_plan(request.plan_id);
   if (!plan.ok()) {
     return plan.status();
@@ -1239,6 +1350,18 @@ Result<EffectObservation> Engine::observe_effect(const EffectObservationRequest&
                          "effect record targets revision " +
                              std::to_string(request.base_revision.value()) + " but the current revision is " +
                              std::to_string(impl.state.revision.value()));
+  }
+  const Status tick_valid = impl.check_tick(request.tick);
+  if (!tick_valid.ok()) {
+    return tick_valid;
+  }
+  const Status fresh = impl.check_not_retired(request.request_id);
+  if (!fresh.ok()) {
+    return fresh;
+  }
+  const Status counters = impl.check_counters();
+  if (!counters.ok()) {
+    return counters;
   }
   const ObservedLoadState* existing = impl.state.find_observed(request.load);
   if (existing != nullptr && existing->since.is_set() && request.tick < existing->since) {
@@ -1273,7 +1396,17 @@ Result<EffectObservation> Engine::observe_effect(const EffectObservationRequest&
   observed.load = request.load;
   observed.state = request.observed;
   observed.verification = request.verification;
-  observed.since = request.tick;
+  // A state that is seen again began when it was first seen. An acknowledgement, and evidence
+  // against a shed load being off, are not sightings, so the first real one begins it anew.
+  const auto is_sighting = [](EffectState state, EffectVerification verification) {
+    return verification == EffectVerification::Confirmed ||
+           (verification == EffectVerification::Contradicted && state == EffectState::Energized);
+  };
+  const bool continues = existing != nullptr && existing->since.is_set() &&
+                         existing->state == request.observed &&
+                         (is_sighting(existing->state, existing->verification) ||
+                          !is_sighting(request.observed, request.verification));
+  observed.since = continues ? existing->since : request.tick;
   observed.generation = next_effect.value();
   observed.sequence = observation.sequence;
   observed.source_plan = request.plan_id;
@@ -1386,13 +1519,18 @@ Result<RevalidationReport> Engine::revalidate(PlanId id) const {
   }
   const SheddingPlan& stored = plan.value();
   report.generation = stored.identity.generation;
-  report.recorded_digest = stored.identity.evidence_generations.empty()
-                               ? Digest()
-                               : Digest();
   const Digest recomputed = stored.content_digest();
   report.recomputed_digest = recomputed;
   report.recorded_digest = recomputed;
 
+  for (const detail::IdempotencyRecord& record : impl_->state.idempotency) {
+    if (record.has_plan && record.plan == id && !(record.result_digest == recomputed)) {
+      report.recorded_digest = record.result_digest;
+      report.verdict = RevalidationVerdict::DigestMismatch;
+      report.reasons.push_back("the plan no longer hashes to the digest it was accepted with");
+      return report;
+    }
+  }
   // An effect record or recovery decision that pinned a different digest proves
   // the plan was rewritten after it was observed, which must never happen.
   for (const EffectObservation& observation : impl_->state.effects) {
@@ -1505,6 +1643,7 @@ Result<SheddingPlan> Engine::plan_at(std::size_t index) const {
   if (impl_ == nullptr) {
     return Status::error(StatusCode::Closed, "the engine is closed");
   }
+  std::shared_lock<std::shared_mutex> guard(impl_->mutex);
   if (index >= impl_->state.plans.size()) {
     return Status::error(StatusCode::NotFound, "plan index is out of range");
   }
@@ -1612,6 +1751,15 @@ Result<VerificationReport> Engine::verify() const {
     }
   }
   report.audit_entries_verified = impl_->state.audit.size();
+  report.checks.push_back("history.detail-digest");
+  for (const AuditEntry& entry : impl_->state.audit) {
+    if (!(Digest::of(entry.detail) == entry.detail_digest)) {
+      report.failures.push_back(VerificationFinding{
+          "history.detail-digest",
+          "audit entry " + std::to_string(entry.sequence.value()) + " does not hash to its digest",
+          entry.detail_digest});
+    }
+  }
   report.checks.push_back("history.sequence-monotonic");
   for (std::size_t index = 1; index < impl_->state.audit.size(); ++index) {
     if (!(impl_->state.audit[index - 1].sequence < impl_->state.audit[index].sequence)) {
@@ -1654,12 +1802,17 @@ Result<VerificationReport> Engine::verify() const {
 }
 
 Result<StoreAudit> Engine::audit_store() const {
-  auto audit = inspect_store(store_directory());
+  if (impl_ == nullptr) {
+    return Status::error(StatusCode::Closed, "the engine is closed");
+  }
+  // No mutation of this engine publishes while the directory is read.
+  std::shared_lock<std::shared_mutex> guard(impl_->mutex);
+  auto audit = inspect_store(impl_->options.store_directory);
   if (!audit.ok()) {
     return audit;
   }
   // This engine holds the store lock, so its findings are synchronised.
-  if (impl_ != nullptr && impl_->lock != nullptr && impl_->lock->held()) {
+  if (impl_->lock != nullptr && impl_->lock->held()) {
     audit.value().unsynchronized = false;
   }
   return audit;

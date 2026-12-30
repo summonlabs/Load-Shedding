@@ -9,10 +9,10 @@
 // that operators see.
 
 #include <cstdint>
-#include <filesystem>
 #include <iostream>
 #include <string>
 
+#include "example_store.hpp"
 #include "load_shedding/engine.hpp"
 #include "load_shedding/json_io.hpp"
 
@@ -41,10 +41,10 @@ FacilitySnapshot facility(std::uint64_t generation, std::uint64_t tick) {
 
 int main(int argc, char** argv) {
   const std::string store =
-      argc > 1 ? argv[1]
-               : (std::filesystem::temp_directory_path() / "load-shedding-example-persist").string();
-  std::error_code error;
-  std::filesystem::remove_all(store, error);
+      example::choose_store(argc > 1 ? argv[1] : nullptr, "load-shedding-example-persist");
+  if (store.empty()) {
+    return 1;
+  }
 
   Digest committed_digest;
   Digest committed_state;
@@ -138,6 +138,6 @@ int main(int argc, char** argv) {
   std::cout << "store audit clean: " << (audit.value().clean ? "yes" : "no")
             << ", committed generation " << audit.value().commit.generation
             << ", plans retained " << audit.value().plan_count << "\n";
-  std::filesystem::remove_all(store, error);
+  example::remove_store(store);
   return 0;
 }

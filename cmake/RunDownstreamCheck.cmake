@@ -15,7 +15,9 @@ foreach(required LS_SOURCE_DIR LS_BINARY_DIR LS_PREFIX)
 endforeach()
 
 set(ls_vcvars "")
-if(WIN32 AND DEFINED LS_VCVARS AND NOT LS_VCVARS STREQUAL "")
+if(DEFINED LS_MSVC AND NOT LS_MSVC)
+  # A package built by another compiler is consumed with that compiler.
+elseif(WIN32 AND DEFINED LS_VCVARS AND NOT LS_VCVARS STREQUAL "")
   set(ls_vcvars "${LS_VCVARS}")
 elseif(WIN32)
   set(ls_program_files_x86 "$ENV{ProgramFiles\(x86\)}")
@@ -89,6 +91,9 @@ set(ls_configure "${CMAKE_COMMAND}"
   -S "${LS_SOURCE_DIR}/downstream/consumer"
   -B "${ls_consumer_build}"
   "-DCMAKE_PREFIX_PATH=${LS_PREFIX}")
+if(DEFINED LS_MSVC AND NOT LS_MSVC AND DEFINED LS_CXX_COMPILER)
+  list(APPEND ls_configure "-DCMAKE_CXX_COMPILER=${LS_CXX_COMPILER}")
+endif()
 if(DEFINED LS_GENERATOR AND NOT LS_GENERATOR STREQUAL "")
   list(APPEND ls_configure -G "${LS_GENERATOR}")
 endif()

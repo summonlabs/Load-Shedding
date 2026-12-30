@@ -48,8 +48,10 @@ endif()
 # One test entry per suite so that a failure names the proof obligation group it
 # belongs to. No test carries a timeout: a hang is a defect, not a bound.
 set(LOAD_SHEDDING_SUITES
-  core policy planning determinism authority store crash recovery property concurrency cli
-  hardening)
+  core policy planning determinism authority store crash recovery property concurrency hardening)
+if(LOAD_SHEDDING_BUILD_TOOLS)
+  list(APPEND LOAD_SHEDDING_SUITES cli)
+endif()
 foreach(suite IN LISTS LOAD_SHEDDING_SUITES)
   add_test(NAME suite_${suite} COMMAND load_shedding_tests --filter ${suite}.)
   set_tests_properties(suite_${suite} PROPERTIES
@@ -63,6 +65,8 @@ add_test(NAME install_downstream
     -DLS_BINARY_DIR=${CMAKE_BINARY_DIR}
     -DLS_CONFIG=$<CONFIG>
     -DLS_GENERATOR=${CMAKE_GENERATOR}
+    -DLS_MSVC=$<BOOL:${MSVC}>
+    -DLS_CXX_COMPILER=${CMAKE_CXX_COMPILER}
     -DLS_PREFIX=${CMAKE_BINARY_DIR}/install-prefix
     -P "${CMAKE_SOURCE_DIR}/cmake/RunDownstreamCheck.cmake")
 set_tests_properties(install_downstream PROPERTIES

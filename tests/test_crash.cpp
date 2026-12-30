@@ -24,7 +24,6 @@ const std::vector<std::string> kCrashPoints = {"after-staging-write", "after-sta
                                                "before-head-commit", "after-head-commit",
                                                "after-watermark"};
 
-ls_test::ScratchDirectory* g_scratch = nullptr;
 std::string g_helper;
 
 std::string helper() {

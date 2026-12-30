@@ -64,6 +64,12 @@ No static-analysis substitute was needed: the sanitizer is available and was run
 Total: 113 test cases across the twelve suites, all passing in Release, Debug and
 AddressSanitizer configurations.
 
+`tests/contract` adds 18 programs, `test_contract_<subject>`, with 73 cases: one program per
+subject of the README, among them the command line tool, the examples and the benchmark
+as processes, and random histories of plans, effects, restorations, retries and
+restarts against a second independent model. CTest runs each of them in a folder of
+its own; a program runs one case with `--case <name>`.
+
 ## Multiprocess and crash evidence
 
 Crash and exclusion tests use a real helper executable and real child processes.
@@ -133,7 +139,7 @@ isolate a changed variable.
 * No physical electrical equipment was used. Every effect record in tests and
   examples came from deterministic adapters or simulators and is labelled
   SYNTHETIC. **No hardware behaviour is proven.**
-* POSIX and GCC/Clang branches exist in the source and are structurally sound, but
-  they were not built or run in this environment. They are unverified.
+* The GCC and Clang of MinGW-w64 build the project and pass every suite. The POSIX
+  branches were compiled but not run in this environment. They are unverified.
 * The differential comparison is against an independently written reference model
   of the documented rules, not against a third-party implementation.

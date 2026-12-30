@@ -39,6 +39,13 @@ struct Arguments {
 /// Splits the process arguments into flags and positionals.
 Result<Arguments> parse_arguments(int argc, char** argv);
 
+/// Checks every word of the invocation against what its command takes: unknown, repeated,
+/// missing and malformed options and stray words are refused before a store is opened.
+Status check_arguments(const Arguments& arguments);
+
+/// The arguments of the process as UTF-8, also where the platform's narrow ones are not.
+std::vector<std::string> process_arguments(int argc, char** argv);
+
 struct Session {
   std::string store;
   std::uint64_t incarnation = 1;

@@ -74,6 +74,12 @@ load_shedding::Status status_of(const load_shedding::Result<T>& value) {
   return value.status();
 }
 
+/// A copy that outlives the expression it comes from.
+template <typename T>
+std::decay_t<T> kept(const T& value) {
+  return value;
+}
+
 int run_all(int argc, char** argv);
 
 }  // namespace ls_test
@@ -84,9 +90,9 @@ int run_all(int argc, char** argv);
 
 #define LS_CHECK_MSG(expression, detail)                                              do {                                                                                  if (!(expression)) {                                                                  ::ls_test::report_failure(__FILE__, __LINE__, #expression, (detail));             }                                                                                 } while (false)
 
-#define LS_CHECK_EQ(left, right)                                                            do {                                                                                        const auto& ls_left_value = (left);                                                       const auto& ls_right_value = (right);                                                     if (!(ls_left_value == ls_right_value)) {                                                   ::ls_test::report_failure(__FILE__, __LINE__, #left " == " #right,                                                  "left=" + ::ls_test::display(ls_left_value) +                                                 " right=" + ::ls_test::display(ls_right_value));          }                                                                                       } while (false)
+#define LS_CHECK_EQ(left, right)                                                            do {                                                                                        const auto ls_left_value = ::ls_test::kept(left);                                                       const auto ls_right_value = ::ls_test::kept(right);                                                     if (!(ls_left_value == ls_right_value)) {                                                   ::ls_test::report_failure(__FILE__, __LINE__, #left " == " #right,                                                  "left=" + ::ls_test::display(ls_left_value) +                                                 " right=" + ::ls_test::display(ls_right_value));          }                                                                                       } while (false)
 
-#define LS_CHECK_NE(left, right)                                                       do {                                                                                   const auto& ls_left_value = (left);                                                  const auto& ls_right_value = (right);                                                if (ls_left_value == ls_right_value) {                                                 ::ls_test::report_failure(__FILE__, __LINE__, #left " != " #right,                                             "both=" + ::ls_test::display(ls_left_value));            }                                                                                  } while (false)
+#define LS_CHECK_NE(left, right)                                                       do {                                                                                   const auto ls_left_value = ::ls_test::kept(left);                                                  const auto ls_right_value = ::ls_test::kept(right);                                                if (ls_left_value == ls_right_value) {                                                 ::ls_test::report_failure(__FILE__, __LINE__, #left " != " #right,                                             "both=" + ::ls_test::display(ls_left_value));            }                                                                                  } while (false)
 
 /// Requires the result to hold and returns its value. On failure the check is
 /// reported and a default-constructed value is returned, so the test continues

@@ -91,13 +91,42 @@ Result<std::int64_t> checked_mul_div(std::int64_t left, std::int64_t numerator,
     denominator_magnitude /= divisor;
   }
   const std::uint64_t left_magnitude = magnitude(left);
-  if (numerator_magnitude != 0 && left_magnitude > kUint64Max / numerator_magnitude) {
+  // left * numerator / denominator with the product held exactly: the whole multiples of
+  // the denominator first, then long division, bit by bit, of what is left of them.
+  const std::uint64_t whole = left_magnitude / denominator_magnitude;
+  const std::uint64_t rest = left_magnitude % denominator_magnitude;
+  if (whole != 0 && numerator_magnitude > kUint64Max / whole) {
     return Status::error(StatusCode::Overflow, "checked multiply-divide overflow");
   }
-  const std::uint64_t product = left_magnitude * numerator_magnitude;
+  std::uint64_t quotient = 0;
+  std::uint64_t remainder = 0;
+  for (int bit = 63; bit >= 0; --bit) {
+    // remainder < denominator <= 2^63, so doubling it stays inside 64 bits.
+    if (quotient > kUint64Max / 2) {
+      return Status::error(StatusCode::Overflow, "checked multiply-divide overflow");
+    }
+    quotient *= 2;
+    remainder *= 2;
+    if (remainder >= denominator_magnitude) {
+      remainder -= denominator_magnitude;
+      ++quotient;
+    }
+    if (((numerator_magnitude >> bit) & 1u) != 0) {
+      if (remainder >= denominator_magnitude - rest) {
+        remainder -= denominator_magnitude - rest;
+        ++quotient;
+      } else {
+        remainder += rest;
+      }
+    }
+  }
+  const std::uint64_t product = whole * numerator_magnitude;
+  if (quotient > kUint64Max - product) {
+    return Status::error(StatusCode::Overflow, "checked multiply-divide overflow");
+  }
+  quotient += product;
   const bool negative = ((left < 0) != (numerator < 0)) != (denominator < 0);
-  const std::uint64_t quotient = product / denominator_magnitude;
-  if (require_exact && product % denominator_magnitude != 0) {
+  if (require_exact && remainder != 0) {
     return Status::error(StatusCode::OutOfRange, "checked multiply-divide is not exact");
   }
   if (negative) {

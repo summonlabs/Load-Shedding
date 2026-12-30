@@ -110,6 +110,8 @@ target_include_directories(load_shedding
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 target_compile_features(load_shedding PUBLIC cxx_std_20)
+find_package(Threads REQUIRED)
+target_link_libraries(load_shedding PUBLIC Threads::Threads)
 load_shedding_apply_strict_options(load_shedding)
 
 set_target_properties(load_shedding PROPERTIES
@@ -189,4 +191,5 @@ endif()
 
 if(LOAD_SHEDDING_BUILD_TESTS)
   add_subdirectory(tests)
+  add_subdirectory(tests/contract)
 endif()

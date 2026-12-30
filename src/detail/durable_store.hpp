@@ -53,7 +53,10 @@ struct StoreOpenOutcome {
 
 class DurableStore {
  public:
-  static Result<DurableStore> open(const std::string& directory, bool create_if_missing);
+  /// `retire_residue` removes what an interrupted publication left. Only a holder of the
+  /// store lock may ask for it: what looks like residue is the work of a live writer else.
+  static Result<DurableStore> open(const std::string& directory, bool create_if_missing,
+                                   bool retire_residue = true);
 
   /// Publishes `state` as the next generation. The caller must hold the writer
   /// lock and must have validated the state.
@@ -80,7 +83,14 @@ class DurableStore {
   bool created_ = false;
 };
 
-/// Parses the generation out of a `state-<digits>.lsg` file name.
+/// Parses the generation out of a `state-<20 digits>.lsg` file name. Any other name is a stray
+/// file.
 Result<std::uint64_t> parse_state_file_name(std::string_view name);
+/// True for exactly the names a publication stages its files under.
+bool is_staging_file_name(std::string_view name);
+/// Strict parsers of the three file shapes, also used by the inspection.
+Result<CommitRecord> parse_commit_marker(std::string_view content);
+Result<std::uint64_t> parse_rollback_watermark(std::string_view content);
+Result<StoreState> decode_generation_file(std::string_view content);
 
 }  // namespace load_shedding::detail

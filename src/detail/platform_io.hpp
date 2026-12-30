@@ -48,9 +48,14 @@ Status remove_file(const std::filesystem::path& path);
 
 bool file_exists(const std::filesystem::path& path);
 
+/// Whether something, also a link that leads nowhere, is there under this name. What cannot
+/// be asked is an error and not an absence.
+Result<bool> path_exists(const std::filesystem::path& path);
+
 Result<std::uint64_t> file_size(const std::filesystem::path& path);
 
-/// Directory entries, sorted by name. Never recursive.
+/// Directory entries, sorted by name. Never recursive. An entry that disappears while the
+/// directory is read is left out.
 Result<std::vector<DirectoryEntry>> list_directory(const std::filesystem::path& path);
 
 Status ensure_directory(const std::filesystem::path& path);

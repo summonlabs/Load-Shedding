@@ -53,6 +53,11 @@ Status RecoveryDecision::verify() const {
                                "load '" + candidate.load.value() +
                                    "' is restored although the source plan did not select it");
     }
+    if (candidate.verification != EffectVerification::Confirmed) {
+      return invariant_failure(recovery_invariants::kNoUnconfirmedRestored,
+                               "load '" + candidate.load.value() +
+                                   "' is restored although nobody confirmed that it is off");
+    }
     if (candidate.observed != EffectState::Shed) {
       return invariant_failure(recovery_invariants::kNoUnconfirmedRestored,
                                "load '" + candidate.load.value() +

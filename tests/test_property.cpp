@@ -445,7 +445,7 @@ LS_TEST(property, randomized_plans_match_the_reference_model) {
       }
       return text;
     };
-    const auto numbers = [&context, &plan, &expected](const char* what, std::int64_t got,
+    const auto numbers = [&context, &plan](const char* what, std::int64_t got,
                                                       std::int64_t want) {
       return context + " " + what + " actual=" + std::to_string(got) +
              " expected=" + std::to_string(want) + " requested=" +

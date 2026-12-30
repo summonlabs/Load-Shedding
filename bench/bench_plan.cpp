@@ -23,13 +23,18 @@
 #include <string>
 #include <vector>
 
+#include "../examples/example_store.hpp"
 #include "load_shedding/engine.hpp"
 #include "load_shedding/json_io.hpp"
 #include "load_shedding/version.hpp"
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <unistd.h>
@@ -79,7 +84,11 @@ std::string host_description() {
     case PROCESSOR_ARCHITECTURE_INTEL: architecture = "x86"; break;
     default: break;
   }
+#if defined(_MSC_VER)
   return std::string("windows/") + architecture + "/msvc-" + std::to_string(_MSC_VER);
+#else
+  return std::string("windows/") + architecture + "/" + __VERSION__;
+#endif
 #else
   return "posix";
 #endif
@@ -146,12 +155,11 @@ Options parse(int argc, char** argv) {
 
 int main(int argc, char** argv) {
   const Options options = parse(argc, argv);
-  const std::string store =
-      options.store.empty()
-          ? (std::filesystem::temp_directory_path() / "load-shedding-benchmark").string()
-          : options.store;
-  std::error_code error;
-  std::filesystem::remove_all(store, error);
+  const std::string store = example::choose_store(
+      options.store.empty() ? nullptr : options.store.c_str(), "load-shedding-benchmark");
+  if (store.empty()) {
+    return 1;
+  }
 
   EngineOptions engine_options;
   engine_options.store_directory = store;
@@ -213,7 +221,8 @@ int main(int argc, char** argv) {
       auto outcome = engine.value().plan(request);
       if (!outcome.ok()) {
         std::cerr << "operation " << request_id << " failed: " << outcome.status().to_string() << "\n";
-        std::filesystem::remove_all(store, error);
+        (void)engine.value().close();
+    example::remove_store(store);
         return 1;
       }
       if (operation + 1 == options.operations) {
@@ -232,13 +241,15 @@ int main(int argc, char** argv) {
   auto report = engine.value().verify();
   if (!report.ok() || !report.value().ok) {
     std::cerr << "the measured state does not verify; refusing to report a benchmark\n";
-    std::filesystem::remove_all(store, error);
+    (void)engine.value().close();
+    example::remove_store(store);
     return 1;
   }
   auto audit = engine.value().audit_store();
   if (!audit.ok() || !audit.value().clean) {
     std::cerr << "the measured store is not clean; refusing to report a benchmark\n";
-    std::filesystem::remove_all(store, error);
+    (void)engine.value().close();
+    example::remove_store(store);
     return 1;
   }
 
@@ -256,6 +267,8 @@ int main(int argc, char** argv) {
   std::cout << "  plans verified     : " << report.value().plans_verified << "\n";
   std::cout << "  store audit        : clean\n";
 
-  std::filesystem::remove_all(store, error);
-  return 0;
+  // An open store keeps its lock file, and with it its folder.
+  const Status closed = engine.value().close();
+  example::remove_store(store);
+  return closed.ok() ? 0 : 1;
 }

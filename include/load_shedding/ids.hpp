@@ -57,11 +57,11 @@ class Id {
         return Status::error(StatusCode::InvalidArgument,
                              "expected digits after '" + prefix + "', got '" + std::string(text) + "'");
       }
-      const std::uint64_t previous = value;
-      value = value * 10u + static_cast<std::uint64_t>(digit - '0');
-      if (value < previous) {
+      const std::uint64_t unit = static_cast<std::uint64_t>(digit - '0');
+      if (value > (UINT64_MAX - unit) / 10u) {
         return Status::error(StatusCode::Overflow, std::string(Tag::kName) + " value out of range");
       }
+      value = value * 10u + unit;
     }
     return Id(value);
   }

@@ -103,6 +103,12 @@ Status add_amount(Power& total, Power addition, const char* what) {
     return Status::error(StatusCode::Overflow,
                          std::string("accounting overflow while accumulating ") + what);
   }
+  // Every quantity a plan records stays inside the documented power domain: the store
+  // format does not accept one beyond it.
+  if (sum.value().watts() > limits::kMaxPowerWatts) {
+    return Status::error(StatusCode::OutOfRange, std::string("the ") + what +
+                                                     " exceeds the supported power range");
+  }
   total = sum.value();
   return Status::success();
 }
@@ -217,7 +223,10 @@ bool min_on_satisfied(const SheddingPolicy& policy, const std::vector<ObservedLo
   if (found == observed.end() || !(found->load == ref)) {
     return false;
   }
-  if (found->state != EffectState::Energized || !found->since.is_set() || !now.is_set()) {
+  // An acknowledgement is not an observation: it does not show that the load is energized.
+  if (found->state != EffectState::Energized ||
+      found->verification == EffectVerification::Acknowledged || !found->since.is_set() ||
+      !now.is_set()) {
     return false;
   }
   if (now < found->since) {
@@ -696,6 +705,10 @@ Result<SheddingPlan> compute_plan(const PlanContext& context) {
     if (!ceiling.ok()) {
       return ceiling.status();
     }
+    if (ceiling.value().watts() < -limits::kMaxPowerWatts) {
+      return Status::error(StatusCode::OutOfRange,
+                           "the shedding ceiling exceeds the supported power range");
+    }
     closure.ceiling_verified = true;
     closure.effective_shedding_ceiling = ceiling.value();
   } else {
@@ -752,6 +765,9 @@ Result<RecoveryDecision> compute_recovery(const RecoveryContext& context) {
 
   if (request.available_headroom.is_negative()) {
     return Status::error(StatusCode::InvalidArgument, "available headroom must not be negative");
+  }
+  if (request.available_headroom.watts() > limits::kMaxPowerWatts) {
+    return Status::error(StatusCode::OutOfRange, "available headroom is outside the supported range");
   }
   const Status plan_valid = plan.verify();
   if (!plan_valid.ok()) {
@@ -825,6 +841,11 @@ Result<RecoveryDecision> compute_recovery(const RecoveryContext& context) {
       continue;
     }
     if (state->state == EffectState::Energized) {
+      candidate.verdict = RecoveryVerdict::EvidenceContradicted;
+      decision.candidates.push_back(candidate);
+      continue;
+    }
+    if (state->verification == EffectVerification::Contradicted) {
       candidate.verdict = RecoveryVerdict::EvidenceContradicted;
       decision.candidates.push_back(candidate);
       continue;

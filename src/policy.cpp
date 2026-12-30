@@ -17,6 +17,10 @@ Status require_unique_priorities(const std::vector<PriorityClass>& priorities, c
     return Status::error(StatusCode::Overlong, std::string(what) + " lists more priorities than the bound");
   }
   for (std::size_t index = 0; index < priorities.size(); ++index) {
+    if (priorities[index] > PriorityClass::Optional) {
+      return Status::error(StatusCode::Unsupported,
+                           std::string(what) + " lists a priority this build does not know");
+    }
     for (std::size_t other = index + 1; other < priorities.size(); ++other) {
       if (priorities[index] == priorities[other]) {
         return Status::error(StatusCode::DuplicateIdentity,
@@ -90,6 +94,11 @@ Status SheddingPolicy::validate() const {
   if (name.empty()) {
     return Status::error(StatusCode::InvalidArgument, "policy name must not be empty");
   }
+  if (mode > SelectionMode::NoOvershootGreedy ||
+      recovery_order > RecoveryOrder::PriorityThenReverseStage) {
+    return Status::error(StatusCode::Unsupported,
+                         "policy names a selection mode or recovery order this build does not know");
+  }
   if (shed_classes.empty()) {
     return Status::error(StatusCode::InvalidArgument, "policy must consider at least one load class");
   }
@@ -102,6 +111,9 @@ Status SheddingPolicy::validate() const {
         return Status::error(StatusCode::DuplicateIdentity, "policy lists a load class twice");
       }
     }
+    if (shed_classes[index] > LoadClass::Deferrable) {
+      return Status::error(StatusCode::Unsupported, "policy lists a load class this build does not know");
+    }
     if (shed_classes[index] == LoadClass::Protected || shed_classes[index] == LoadClass::NonSheddable) {
       return Status::error(StatusCode::PolicyViolation,
                            "policy must not list a protected or non-sheddable class as shedable");
@@ -111,6 +123,10 @@ Status SheddingPolicy::validate() const {
     return Status::error(StatusCode::Overlong, "policy lists more protected priorities than the bound");
   }
   for (std::size_t index = 0; index < protected_priorities.size(); ++index) {
+    if (protected_priorities[index] > PriorityClass::Optional) {
+      return Status::error(StatusCode::Unsupported,
+                           "policy protects a priority this build does not know");
+    }
     for (std::size_t other = index + 1; other < protected_priorities.size(); ++other) {
       if (protected_priorities[index] == protected_priorities[other]) {
         return Status::error(StatusCode::DuplicateIdentity, "policy lists a protected priority twice");
